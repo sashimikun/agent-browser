@@ -24,6 +24,137 @@ use flags::{clean_args, parse_flags};
 use install::run_install;
 use output::{print_command_help, print_help, print_response, print_version};
 
+fn get_active_sessions() -> Vec<String> {
+    let tmp = env::temp_dir();
+    let mut sessions: Vec<String> = Vec::new();
+
+    if let Ok(entries) = fs::read_dir(&tmp) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            // Look for socket files (Unix) or pid files
+            if name.starts_with("agent-browser-") && name.ends_with(".pid") {
+                let session_name = name
+                    .strip_prefix("agent-browser-")
+                    .and_then(|s| s.strip_suffix(".pid"))
+                    .unwrap_or("");
+                if !session_name.is_empty() {
+                    // Check if session is actually running
+                    let pid_path = tmp.join(&name);
+                    if let Ok(pid_str) = fs::read_to_string(&pid_path) {
+                        if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                            #[cfg(unix)]
+                            let running = unsafe { libc::kill(pid as i32, 0) == 0 };
+                            #[cfg(windows)]
+                            let running = unsafe {
+                                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                                if handle != 0 {
+                                    CloseHandle(handle);
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if running {
+                                sessions.push(session_name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sessions
+}
+
+fn run_close_all(json_mode: bool) {
+    let sessions = get_active_sessions();
+
+    if sessions.is_empty() {
+        if json_mode {
+            println!(r#"{{"success":true,"data":{{"closed":[],"message":"No active sessions found"}}}}"#);
+        } else {
+            println!("No active sessions found.");
+        }
+        return;
+    }
+
+    let mut closed: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+
+    if !json_mode {
+        println!("Closing {} active session(s)...", sessions.len());
+    }
+
+    for session in &sessions {
+        let close_cmd = json!({
+            "id": gen_id(),
+            "action": "close"
+        });
+
+        // Try to close gracefully
+        match send_command(close_cmd, session) {
+            Ok(_) => {
+                closed.push(session.clone());
+                if !json_mode {
+                    println!("{} Closed session: {}", color::success_indicator(), session);
+                }
+            }
+            Err(_) => {
+                // If graceful close fails, try to kill process directly
+                let tmp = env::temp_dir();
+                let pid_path = tmp.join(format!("agent-browser-{}.pid", session));
+
+                let mut killed = false;
+                if let Ok(pid_str) = fs::read_to_string(&pid_path) {
+                    if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                        #[cfg(unix)]
+                        {
+                            if unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
+                                killed = true;
+                            }
+                        }
+                        #[cfg(windows)]
+                        {
+                            if unsafe {
+                                let handle = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_TERMINATE, 0, pid);
+                                if handle != 0 {
+                                    let result = windows_sys::Win32::System::Threading::TerminateProcess(handle, 1);
+                                    CloseHandle(handle);
+                                    result != 0
+                                } else {
+                                    false
+                                }
+                            } {
+                                killed = true;
+                            }
+                        }
+                    }
+                }
+
+                if killed {
+                    closed.push(session.clone());
+                    if !json_mode {
+                        println!("{} Force closed session: {}", color::success_indicator(), session);
+                    }
+                } else {
+                    failed.push(session.clone());
+                    if !json_mode {
+                        eprintln!("{} Failed to close session: {}", color::error_indicator(), session);
+                    }
+                }
+            }
+        }
+    }
+
+    if json_mode {
+        println!(
+            r#"{{"success":true,"data":{{"closed":{},"failed":{}}}}}"#,
+            serde_json::to_string(&closed).unwrap_or_default(),
+            serde_json::to_string(&failed).unwrap_or_default()
+        );
+    }
+}
+
 fn parse_proxy(proxy_str: &str) -> serde_json::Value {
     let Some(protocol_end) = proxy_str.find("://") else {
         return json!({ "server": proxy_str });
@@ -59,44 +190,7 @@ fn run_session(args: &[String], session: &str, json_mode: bool) {
 
     match subcommand {
         Some("list") => {
-            let tmp = env::temp_dir();
-            let mut sessions: Vec<String> = Vec::new();
-
-            if let Ok(entries) = fs::read_dir(&tmp) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    // Look for socket files (Unix) or pid files
-                    if name.starts_with("agent-browser-") && name.ends_with(".pid") {
-                        let session_name = name
-                            .strip_prefix("agent-browser-")
-                            .and_then(|s| s.strip_suffix(".pid"))
-                            .unwrap_or("");
-                        if !session_name.is_empty() {
-                            // Check if session is actually running
-                            let pid_path = tmp.join(&name);
-                            if let Ok(pid_str) = fs::read_to_string(&pid_path) {
-                                if let Ok(pid) = pid_str.trim().parse::<u32>() {
-                                    #[cfg(unix)]
-                                    let running = unsafe { libc::kill(pid as i32, 0) == 0 };
-                                    #[cfg(windows)]
-                                    let running = unsafe {
-                                        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-                                        if handle != 0 {
-                                            CloseHandle(handle);
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    };
-                                    if running {
-                                        sessions.push(session_name.to_string());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let sessions = get_active_sessions();
 
             if json_mode {
                 println!(
@@ -162,6 +256,12 @@ fn main() {
     // Handle session separately (doesn't need daemon)
     if clean.get(0).map(|s| s.as_str()) == Some("session") {
         run_session(&clean, &flags.session, flags.json);
+        return;
+    }
+
+    // Handle close-all separately (needs to enumerate sessions)
+    if clean.get(0).map(|s| s.as_str()) == Some("close-all") {
+        run_close_all(flags.json);
         return;
     }
 
