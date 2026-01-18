@@ -210,69 +210,61 @@ fn main() {
         }
     }
 
-    // Connect via CDP if --cdp flag is set
-    if let Some(ref port) = flags.cdp {
-        let cdp_port: u16 = match port.parse::<u32>() {
-            Ok(p) if p == 0 => {
-                let msg = "Invalid CDP port: port must be greater than 0".to_string();
-                if flags.json {
-                    println!(r#"{{"success":false,"error":"{}"}}"#, msg);
-                } else {
-                    eprintln!("{} {}", color::error_indicator(), msg);
-                }
-                exit(1);
-            }
-            Ok(p) if p > 65535 => {
-                let msg = format!("Invalid CDP port: {} is out of range (valid range: 1-65535)", p);
-                if flags.json {
-                    println!(r#"{{"success":false,"error":"{}"}}"#, msg);
-                } else {
-                    eprintln!("{} {}", color::error_indicator(), msg);
-                }
-                exit(1);
-            }
-            Ok(p) => p as u16,
-            Err(_) => {
-                let msg = format!("Invalid CDP port: '{}' is not a valid number. Port must be a number between 1 and 65535", port);
-                if flags.json {
-                    println!(r#"{{"success":false,"error":"{}"}}"#, msg);
-                } else {
-                    eprintln!("{} {}", color::error_indicator(), msg);
-                }
-                exit(1);
-            }
-        };
-
-        let launch_cmd = json!({
-            "id": gen_id(),
-            "action": "launch",
-            "cdpPort": cdp_port
-        });
-
-        let err = match send_command(launch_cmd, &flags.session) {
-            Ok(resp) if resp.success => None,
-            Ok(resp) => Some(resp.error.unwrap_or_else(|| "CDP connection failed".to_string())),
-            Err(e) => Some(e.to_string()),
-        };
-
-        if let Some(msg) = err {
-            if flags.json {
-                println!(r#"{{"success":false,"error":"{}"}}"#, msg);
-            } else {
-                eprintln!("{} {}", color::error_indicator(), msg);
-            }
-            exit(1);
-        }
-    }
-
-    // Launch headed browser or proxy if flags are set (without CDP)
-    if (flags.headed || flags.proxy.is_some()) && flags.cdp.is_none() {
+    // Configure browser (Launch or Connect) if flags are set
+    // This handles --cdp, --headed, and --proxy
+    if flags.cdp.is_some() || flags.headed || flags.proxy.is_some() {
         let mut launch_cmd = json!({
             "id": gen_id(),
-            "action": "launch",
-            "headless": !flags.headed
+            "action": "launch"
         });
 
+        // Add CDP port if specified
+        if let Some(ref port) = flags.cdp {
+            let cdp_port: u16 = match port.parse::<u32>() {
+                Ok(p) if p == 0 => {
+                    let msg = "Invalid CDP port: port must be greater than 0".to_string();
+                    if flags.json {
+                        println!(r#"{{"success":false,"error":"{}"}}"#, msg);
+                    } else {
+                        eprintln!("{} {}", color::error_indicator(), msg);
+                    }
+                    exit(1);
+                }
+                Ok(p) if p > 65535 => {
+                    let msg = format!("Invalid CDP port: {} is out of range (valid range: 1-65535)", p);
+                    if flags.json {
+                        println!(r#"{{"success":false,"error":"{}"}}"#, msg);
+                    } else {
+                        eprintln!("{} {}", color::error_indicator(), msg);
+                    }
+                    exit(1);
+                }
+                Ok(p) => p as u16,
+                Err(_) => {
+                    let msg = format!("Invalid CDP port: '{}' is not a valid number. Port must be a number between 1 and 65535", port);
+                    if flags.json {
+                        println!(r#"{{"success":false,"error":"{}"}}"#, msg);
+                    } else {
+                        eprintln!("{} {}", color::error_indicator(), msg);
+                    }
+                    exit(1);
+                }
+            };
+            launch_cmd["cdpPort"] = json!(cdp_port);
+        }
+
+        // Add headed/headless configuration
+        // If --headed is used, we explicitly set headless: false
+        // If --cdp is used WITHOUT --headed, we leave headless undefined to trigger "Connect" mode
+        // If NO --cdp is used, we set headless based on !headed (defaults to true)
+        if flags.headed {
+            launch_cmd["headless"] = json!(false);
+        } else if flags.cdp.is_none() {
+            // Not connecting, so we are launching. Default to headless.
+            launch_cmd["headless"] = json!(true);
+        }
+
+        // Add proxy configuration
         if let Some(ref proxy_str) = flags.proxy {
             let proxy_obj = parse_proxy(proxy_str);
             launch_cmd.as_object_mut()
@@ -280,10 +272,33 @@ fn main() {
                 .insert("proxy".to_string(), proxy_obj);
         }
 
-        if let Err(e) = send_command(launch_cmd, &flags.session) {
-            if !flags.json {
-                eprintln!("{} Could not configure browser: {}", color::warning_indicator(), e);
+        let err = match send_command(launch_cmd, &flags.session) {
+            Ok(resp) if resp.success => None,
+            Ok(resp) => Some(resp.error.unwrap_or_else(|| "Failed to configure browser".to_string())),
+            Err(e) => Some(e.to_string()),
+        };
+
+        // If using CDP, failure is fatal. If just configuring headed/proxy, we might warn but continue.
+        // But for consistency, let's treat configuration failure as fatal if explicit flags were provided.
+        if let Some(msg) = err {
+            if flags.json {
+                println!(r#"{{"success":false,"error":"{}"}}"#, msg);
+            } else {
+                eprintln!("{} {}", color::error_indicator(), msg);
             }
+            // If we were just trying to set headed/proxy and it failed (maybe browser already running),
+            // we used to just warn. But for CDP connect it was fatal.
+            // Let's exit if it was a CDP attempt, otherwise warn?
+            // The logic merged makes it hard to distinguish.
+            // If user explicitly asked for --headed and we can't do it (e.g. browser already running headless),
+            // maybe we should warn.
+
+            // However, the daemon handles re-launching if needed for headed changes (not implemented yet in daemon probably?)
+            // Actually daemon implementation of launch() calls close() if needsRelaunch is true.
+            // So it should succeed unless something is really broken.
+
+            // So we exit on error.
+            exit(1);
         }
     }
 
