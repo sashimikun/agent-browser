@@ -17,6 +17,7 @@ import {
 import path from 'node:path';
 import os from 'node:os';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { launchOptions } from 'camoufox-js';
 import type { LaunchCommand } from './types.js';
 import { type RefMap, type EnhancedSnapshot, getEnhancedSnapshot, parseRef } from './snapshot.js';
 
@@ -675,7 +676,11 @@ export class BrowserManager {
     }
 
     const launcher =
-      browserType === 'firefox' ? firefox : browserType === 'webkit' ? webkit : chromium;
+      browserType === 'firefox' || browserType === 'camoufox'
+        ? firefox
+        : browserType === 'webkit'
+          ? webkit
+          : chromium;
     const viewport = options.viewport ?? { width: 1280, height: 720 };
 
     let context: BrowserContext;
@@ -695,10 +700,21 @@ export class BrowserManager {
       );
       this.isPersistentContext = true;
     } else {
-      this.browser = await launcher.launch({
+      let launchArgs = {
         headless: options.headless ?? true,
         executablePath: options.executablePath,
-      });
+      };
+
+      if (browserType === 'camoufox') {
+        launchArgs = {
+          ...launchArgs,
+          ...(await launchOptions({
+            headless: options.headless ?? true,
+          })),
+        };
+      }
+
+      this.browser = await launcher.launch(launchArgs);
       this.cdpPort = null;
       context = await this.browser.newContext({
         viewport,
