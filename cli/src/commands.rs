@@ -1,6 +1,19 @@
 use serde_json::{json, Value};
+use std::env;
+use std::path::Path;
 
 use crate::flags::Flags;
+
+fn resolve_path(path: &str) -> String {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        return path.to_string();
+    }
+    match env::current_dir() {
+        Ok(cwd) => cwd.join(p).to_string_lossy().to_string(),
+        Err(_) => path.to_string(),
+    }
+}
 
 /// Error type for command parsing with contextual information
 #[derive(Debug)]
@@ -182,7 +195,8 @@ pub fn parse_command(args: &[String], flags: &Flags) -> Result<Value, ParseError
                 context: "upload".to_string(),
                 usage: "upload <selector> <files...>",
             })?;
-            Ok(json!({ "id": id, "action": "upload", "selector": sel, "files": &rest[1..] }))
+            let files: Vec<String> = rest[1..].iter().map(|f| resolve_path(f)).collect();
+            Ok(json!({ "id": id, "action": "upload", "selector": sel, "files": files }))
         }
 
         // === Keyboard ===
@@ -280,7 +294,7 @@ pub fn parse_command(args: &[String], flags: &Flags) -> Result<Value, ParseError
         "screenshot" => {
             let mut cmd = json!({ "id": id, "action": "screenshot", "fullPage": flags.full });
             if let Some(path) = rest.get(0) {
-                cmd["path"] = json!(path);
+                cmd["path"] = json!(resolve_path(path));
             }
             Ok(cmd)
         }
@@ -289,7 +303,7 @@ pub fn parse_command(args: &[String], flags: &Flags) -> Result<Value, ParseError
                 context: "pdf".to_string(),
                 usage: "pdf <path>",
             })?;
-            Ok(json!({ "id": id, "action": "pdf", "path": path }))
+            Ok(json!({ "id": id, "action": "pdf", "path": resolve_path(path) }))
         }
 
         // === Snapshot ===
@@ -446,8 +460,8 @@ pub fn parse_command(args: &[String], flags: &Flags) -> Result<Value, ParseError
         "trace" => {
             const VALID: &[&str] = &["start", "stop"];
             match rest.get(0).map(|s| *s) {
-                Some("start") => Ok(json!({ "id": id, "action": "trace_start", "path": rest.get(1) })),
-                Some("stop") => Ok(json!({ "id": id, "action": "trace_stop", "path": rest.get(1) })),
+                Some("start") => Ok(json!({ "id": id, "action": "trace_start", "path": rest.get(1).map(|p| resolve_path(p)) })),
+                Some("stop") => Ok(json!({ "id": id, "action": "trace_stop", "path": rest.get(1).map(|p| resolve_path(p)) })),
                 Some(sub) => Err(ParseError::UnknownSubcommand {
                     subcommand: sub.to_string(),
                     valid_options: VALID,
@@ -470,7 +484,7 @@ pub fn parse_command(args: &[String], flags: &Flags) -> Result<Value, ParseError
                     })?;
                     // Optional URL parameter
                     let url = rest.get(2);
-                    let mut cmd = json!({ "id": id, "action": "recording_start", "path": path });
+                    let mut cmd = json!({ "id": id, "action": "recording_start", "path": resolve_path(path) });
                     if let Some(u) = url {
                         // Add https:// prefix if needed
                         let url_str = if u.starts_with("http") {
@@ -490,7 +504,7 @@ pub fn parse_command(args: &[String], flags: &Flags) -> Result<Value, ParseError
                     })?;
                     // Optional URL parameter
                     let url = rest.get(2);
-                    let mut cmd = json!({ "id": id, "action": "recording_restart", "path": path });
+                    let mut cmd = json!({ "id": id, "action": "recording_restart", "path": resolve_path(path) });
                     if let Some(u) = url {
                         // Add https:// prefix if needed
                         let url_str = if u.starts_with("http") {
@@ -537,14 +551,14 @@ pub fn parse_command(args: &[String], flags: &Flags) -> Result<Value, ParseError
                         context: "state save".to_string(),
                         usage: "state save <path>",
                     })?;
-                    Ok(json!({ "id": id, "action": "state_save", "path": path }))
+                    Ok(json!({ "id": id, "action": "state_save", "path": resolve_path(path) }))
                 }
                 Some("load") => {
                     let path = rest.get(1).ok_or_else(|| ParseError::MissingArguments {
                         context: "state load".to_string(),
                         usage: "state load <path>",
                     })?;
-                    Ok(json!({ "id": id, "action": "state_load", "path": path }))
+                    Ok(json!({ "id": id, "action": "state_load", "path": resolve_path(path) }))
                 }
                 Some(sub) => Err(ParseError::UnknownSubcommand {
                     subcommand: sub.to_string(),
@@ -1328,7 +1342,8 @@ mod tests {
     fn test_screenshot_path() {
         let cmd = parse_command(&args("screenshot out.png"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "screenshot");
-        assert_eq!(cmd["path"], "out.png");
+        let cwd = env::current_dir().unwrap();
+        assert_eq!(cmd["path"], cwd.join("out.png").to_string_lossy().to_string());
     }
 
     #[test]
@@ -1428,7 +1443,8 @@ mod tests {
     fn test_record_start() {
         let cmd = parse_command(&args("record start output.webm"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "recording_start");
-        assert_eq!(cmd["path"], "output.webm");
+        let cwd = env::current_dir().unwrap();
+        assert_eq!(cmd["path"], cwd.join("output.webm").to_string_lossy().to_string());
         assert!(cmd.get("url").is_none());
     }
 
@@ -1436,7 +1452,8 @@ mod tests {
     fn test_record_start_with_url() {
         let cmd = parse_command(&args("record start demo.webm https://example.com"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "recording_start");
-        assert_eq!(cmd["path"], "demo.webm");
+        let cwd = env::current_dir().unwrap();
+        assert_eq!(cmd["path"], cwd.join("demo.webm").to_string_lossy().to_string());
         assert_eq!(cmd["url"], "https://example.com");
     }
 
@@ -1444,7 +1461,8 @@ mod tests {
     fn test_record_start_with_url_no_protocol() {
         let cmd = parse_command(&args("record start demo.webm example.com"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "recording_start");
-        assert_eq!(cmd["path"], "demo.webm");
+        let cwd = env::current_dir().unwrap();
+        assert_eq!(cmd["path"], cwd.join("demo.webm").to_string_lossy().to_string());
         assert_eq!(cmd["url"], "https://example.com");
     }
 
@@ -1465,7 +1483,8 @@ mod tests {
     fn test_record_restart() {
         let cmd = parse_command(&args("record restart output.webm"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "recording_restart");
-        assert_eq!(cmd["path"], "output.webm");
+        let cwd = env::current_dir().unwrap();
+        assert_eq!(cmd["path"], cwd.join("output.webm").to_string_lossy().to_string());
         assert!(cmd.get("url").is_none());
     }
 
@@ -1473,7 +1492,8 @@ mod tests {
     fn test_record_restart_with_url() {
         let cmd = parse_command(&args("record restart demo.webm https://example.com"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "recording_restart");
-        assert_eq!(cmd["path"], "demo.webm");
+        let cwd = env::current_dir().unwrap();
+        assert_eq!(cmd["path"], cwd.join("demo.webm").to_string_lossy().to_string());
         assert_eq!(cmd["url"], "https://example.com");
     }
 
@@ -1590,5 +1610,31 @@ mod tests {
         assert_eq!(cmd["action"], "nth");
         assert_eq!(cmd["index"], 2);
         assert!(cmd.get("value").is_none());
+    }
+
+    // === Path Resolution Tests ===
+
+    #[test]
+    fn test_resolve_path_absolute() {
+        // Absolute path should remain unchanged
+        #[cfg(unix)]
+        let path = "/absolute/path/to/file";
+        #[cfg(windows)]
+        let path = "C:\\absolute\\path\\to\\file";
+
+        let resolved = resolve_path(path);
+        assert_eq!(resolved, path);
+    }
+
+    #[test]
+    fn test_resolve_path_relative() {
+        // Relative path should be joined with current dir
+        let path = "relative/file.txt";
+        let resolved = resolve_path(path);
+
+        let cwd = env::current_dir().unwrap();
+        let expected = cwd.join(path).to_string_lossy().to_string();
+
+        assert_eq!(resolved, expected);
     }
 }
