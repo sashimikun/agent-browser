@@ -105,6 +105,10 @@ async function main() {
   console.log('║                                                                           ║');
   console.log('║     npx playwright install chromium                                       ║');
   console.log('║                                                                           ║');
+  console.log('║ To install Camoufox binaries (for anti-detection):                        ║');
+  console.log('║                                                                           ║');
+  console.log('║     npx camoufox fetch                                                    ║');
+  console.log('║                                                                           ║');
   console.log('║ On Linux, include system dependencies with:                               ║');
   console.log('║                                                                           ║');
   console.log('║     npx playwright install --with-deps chromium                           ║');

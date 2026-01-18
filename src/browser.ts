@@ -16,8 +16,12 @@ import {
 } from 'playwright-core';
 import path from 'node:path';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import type { LaunchCommand } from './types.js';
+
+const require = createRequire(import.meta.url);
+const { Camoufox } = require('camoufox');
 import { type RefMap, type EnhancedSnapshot, getEnhancedSnapshot, parseRef } from './snapshot.js';
 
 // Screencast frame data from CDP
@@ -674,37 +678,55 @@ export class BrowserManager {
       throw new Error('Extensions are only supported in Chromium');
     }
 
-    const launcher =
-      browserType === 'firefox' ? firefox : browserType === 'webkit' ? webkit : chromium;
     const viewport = options.viewport ?? { width: 1280, height: 720 };
-
     let context: BrowserContext;
-    if (hasExtensions) {
-      const extPaths = options.extensions!.join(',');
-      const session = process.env.AGENT_BROWSER_SESSION || 'default';
-      context = await launcher.launchPersistentContext(
-        path.join(os.tmpdir(), `agent-browser-ext-${session}`),
-        {
-          headless: false,
-          executablePath: options.executablePath,
-          args: [`--disable-extensions-except=${extPaths}`, `--load-extension=${extPaths}`],
-          viewport,
-          extraHTTPHeaders: options.headers,
-          ...(options.proxy && { proxy: options.proxy }),
-        }
-      );
-      this.isPersistentContext = true;
-    } else {
-      this.browser = await launcher.launch({
+
+    if (browserType === 'camoufox') {
+      const launchOptions: any = {
         headless: options.headless ?? true,
-        executablePath: options.executablePath,
-      });
+      };
+      if (options.executablePath) {
+        launchOptions.executablePath = options.executablePath;
+      }
+      const browser = await Camoufox(launchOptions);
+      this.browser = browser as Browser;
       this.cdpPort = null;
       context = await this.browser.newContext({
         viewport,
         extraHTTPHeaders: options.headers,
         ...(options.proxy && { proxy: options.proxy }),
       });
+    } else {
+      const launcher =
+        browserType === 'firefox' ? firefox : browserType === 'webkit' ? webkit : chromium;
+
+      if (hasExtensions) {
+        const extPaths = options.extensions!.join(',');
+        const session = process.env.AGENT_BROWSER_SESSION || 'default';
+        context = await launcher.launchPersistentContext(
+          path.join(os.tmpdir(), `agent-browser-ext-${session}`),
+          {
+            headless: false,
+            executablePath: options.executablePath,
+            args: [`--disable-extensions-except=${extPaths}`, `--load-extension=${extPaths}`],
+            viewport,
+            extraHTTPHeaders: options.headers,
+            ...(options.proxy && { proxy: options.proxy }),
+          }
+        );
+        this.isPersistentContext = true;
+      } else {
+        this.browser = await launcher.launch({
+          headless: options.headless ?? true,
+          executablePath: options.executablePath,
+        });
+        this.cdpPort = null;
+        context = await this.browser.newContext({
+          viewport,
+          extraHTTPHeaders: options.headers,
+          ...(options.proxy && { proxy: options.proxy }),
+        });
+      }
     }
 
     context.setDefaultTimeout(60000);
