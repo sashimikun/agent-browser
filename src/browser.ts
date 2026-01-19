@@ -350,9 +350,9 @@ export class BrowserManager {
       }
     } else {
       // Remove all routes
-      for (const [routeUrl, handler] of this.routes) {
-        await page.unroute(routeUrl, handler);
-      }
+      await Promise.all(
+        Array.from(this.routes).map(([routeUrl, handler]) => page.unroute(routeUrl, handler))
+      );
       this.routes.clear();
     }
   }
