@@ -16,7 +16,7 @@ use libc;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::CloseHandle;
 #[cfg(windows)]
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
 
 use commands::{gen_id, parse_command, ParseError};
 use connection::{ensure_daemon, send_command};
@@ -52,6 +52,69 @@ fn parse_proxy(proxy_str: &str) -> serde_json::Value {
         "username": &creds[..colon_pos],
         "password": &creds[colon_pos + 1..]
     })
+}
+
+fn close_all_sessions(json_mode: bool) {
+    let tmp = env::temp_dir();
+    let mut cleaned_count = 0;
+
+    if let Ok(entries) = fs::read_dir(&tmp) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            // Look for pid files
+            if name.starts_with("agent-browser-") && name.ends_with(".pid") {
+                let session_name = name
+                    .strip_prefix("agent-browser-")
+                    .and_then(|s| s.strip_suffix(".pid"))
+                    .unwrap_or("");
+
+                if !session_name.is_empty() {
+                    let pid_path = tmp.join(&name);
+
+                    // Kill process if running
+                    if let Ok(pid_str) = fs::read_to_string(&pid_path) {
+                        if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                            #[cfg(unix)]
+                            unsafe {
+                                libc::kill(pid as i32, 15);
+                            } // SIGTERM
+
+                            #[cfg(windows)]
+                            unsafe {
+                                let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                                if handle != 0 {
+                                    TerminateProcess(handle, 0);
+                                    CloseHandle(handle);
+                                }
+                            }
+                        }
+                    }
+
+                    // Clean up files
+                    let _ = fs::remove_file(&pid_path);
+
+                    #[cfg(unix)]
+                    let _ = fs::remove_file(tmp.join(format!("agent-browser-{}.sock", session_name)));
+
+                    #[cfg(windows)]
+                    let _ = fs::remove_file(tmp.join(format!("agent-browser-{}.port", session_name)));
+
+                    let _ = fs::remove_file(tmp.join(format!("agent-browser-{}.stream", session_name)));
+
+                    cleaned_count += 1;
+                }
+            }
+        }
+    }
+
+    if json_mode {
+        println!(
+            r#"{{"success":true,"data":{{"cleaned":{}}}}}"#,
+            cleaned_count
+        );
+    } else {
+        println!("Cleaned up {} active sessions", cleaned_count);
+    }
 }
 
 fn run_session(args: &[String], session: &str, json_mode: bool) {
@@ -168,6 +231,12 @@ fn main() {
     // Handle session separately (doesn't need daemon)
     if clean.get(0).map(|s| s.as_str()) == Some("session") {
         run_session(&clean, &flags.session, flags.json);
+        return;
+    }
+
+    // Handle close-all separately
+    if clean.get(0).map(|s| s.as_str()) == Some("close-all") {
+        close_all_sessions(flags.json);
         return;
     }
 
