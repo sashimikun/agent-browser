@@ -386,42 +386,42 @@ function processLine(
 function compactTree(tree: string): string {
   const lines = tree.split('\n');
   const result: string[] = [];
+  let minRefIndent = -1;
 
-  // Simple pass: keep lines that have content or refs
-  for (let i = 0; i < lines.length; i++) {
+  // Backward pass to identify relevant structural elements
+  // O(N) complexity instead of O(N^2)
+  for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
+    const indent = getIndentLevel(line);
 
-    // Always keep lines with refs
-    if (line.includes('[ref=')) {
-      result.push(line);
-      continue;
-    }
+    const hasRef = line.includes('[ref=');
+    const hasContent = line.includes(':') && !line.endsWith(':');
 
-    // Keep lines with text content (after :)
-    if (line.includes(':') && !line.endsWith(':')) {
-      result.push(line);
-      continue;
-    }
+    let keep = false;
 
-    // Check if this structural element has children with refs
-    const currentIndent = getIndentLevel(line);
-    let hasRelevantChildren = false;
-
-    for (let j = i + 1; j < lines.length; j++) {
-      const childIndent = getIndentLevel(lines[j]);
-      if (childIndent <= currentIndent) break;
-      if (lines[j].includes('[ref=')) {
-        hasRelevantChildren = true;
-        break;
+    if (hasRef) {
+      keep = true;
+      minRefIndent = indent;
+    } else if (minRefIndent > indent) {
+      // Current line is a parent/ancestor of a previously seen ref
+      keep = true;
+      minRefIndent = indent;
+    } else {
+      // No ref in subtree (or no subtree)
+      // Check content
+      if (hasContent) {
+        keep = true;
       }
+      // If kept only due to content, we DO NOT update minRefIndent
+      // because content does not propagate relevance to parents
     }
 
-    if (hasRelevantChildren) {
+    if (keep) {
       result.push(line);
     }
   }
 
-  return result.join('\n');
+  return result.reverse().join('\n');
 }
 
 /**
