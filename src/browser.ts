@@ -664,7 +664,9 @@ export class BrowserManager {
       }
     }
 
-    if (cdpPort) {
+    // Connect to existing browser if cdpPort is provided and headless is NOT explicit.
+    // If headless IS explicit (true or false), we launch a new browser with CDP exposed.
+    if (cdpPort && options.headless === undefined) {
       await this.connectViaCDP(cdpPort);
       return;
     }
@@ -687,7 +689,11 @@ export class BrowserManager {
         {
           headless: false,
           executablePath: options.executablePath,
-          args: [`--disable-extensions-except=${extPaths}`, `--load-extension=${extPaths}`],
+          args: [
+            `--disable-extensions-except=${extPaths}`,
+            `--load-extension=${extPaths}`,
+            ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : []),
+          ],
           viewport,
           extraHTTPHeaders: options.headers,
           ...(options.proxy && { proxy: options.proxy }),
@@ -698,6 +704,9 @@ export class BrowserManager {
       this.browser = await launcher.launch({
         headless: options.headless ?? true,
         executablePath: options.executablePath,
+        args: [
+          ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : []),
+        ],
       });
       this.cdpPort = null;
       context = await this.browser.newContext({
