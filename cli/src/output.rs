@@ -715,6 +715,21 @@ Examples:
   agent-browser close
   agent-browser close --session mysession
 "##,
+        "close-all" => r##"
+agent-browser close-all - Close all active sessions
+
+Usage: agent-browser close-all
+
+Terminates all running agent-browser daemons/sessions.
+It first attempts to close each session gracefully, and if that fails,
+it forcibly terminates the process.
+
+Global Options:
+  --json               Output as JSON
+
+Examples:
+  agent-browser close-all
+"##,
 
         // === Get ===
         "get" => r##"
@@ -1313,6 +1328,7 @@ Sessions:
 Setup:
   install                    Install browser binaries
   install --with-deps        Also install system dependencies (Linux)
+  close-all                  Close all active sessions
 
 Snapshot Options:
   -i, --interactive          Only interactive elements
