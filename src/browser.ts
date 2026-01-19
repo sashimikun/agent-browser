@@ -1367,12 +1367,10 @@ export class BrowserManager {
       }
     } else {
       // Regular browser: close everything
-      for (const page of this.pages) {
-        await page.close().catch(() => {});
-      }
-      for (const context of this.contexts) {
-        await context.close().catch(() => {});
-      }
+      // Closing contexts will automatically close all pages belonging to them
+      await Promise.all(
+        this.contexts.map((context) => context.close().catch(() => {}))
+      );
       if (this.browser) {
         await this.browser.close().catch(() => {});
         this.browser = null;
