@@ -649,8 +649,10 @@ export class BrowserManager {
   async launch(options: LaunchCommand): Promise<void> {
     const cdpPort = options.cdpPort;
     const hasExtensions = !!options.extensions?.length;
+    // If headless is explicitly false and cdpPort is provided, we launch with CDP args
+    const isLaunchWithCdp = cdpPort && options.headless === false;
 
-    if (hasExtensions && cdpPort) {
+    if (hasExtensions && cdpPort && !isLaunchWithCdp) {
       throw new Error('Extensions cannot be used with CDP connection');
     }
 
@@ -664,7 +666,7 @@ export class BrowserManager {
       }
     }
 
-    if (cdpPort) {
+    if (cdpPort && !isLaunchWithCdp) {
       await this.connectViaCDP(cdpPort);
       return;
     }
@@ -687,19 +689,25 @@ export class BrowserManager {
         {
           headless: false,
           executablePath: options.executablePath,
-          args: [`--disable-extensions-except=${extPaths}`, `--load-extension=${extPaths}`],
+          args: [
+            `--disable-extensions-except=${extPaths}`,
+            `--load-extension=${extPaths}`,
+            ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : []),
+          ],
           viewport,
           extraHTTPHeaders: options.headers,
           ...(options.proxy && { proxy: options.proxy }),
         }
       );
       this.isPersistentContext = true;
+      if (cdpPort) this.cdpPort = cdpPort;
     } else {
       this.browser = await launcher.launch({
         headless: options.headless ?? true,
         executablePath: options.executablePath,
+        args: cdpPort ? [`--remote-debugging-port=${cdpPort}`] : undefined,
       });
-      this.cdpPort = null;
+      this.cdpPort = cdpPort || null;
       context = await this.browser.newContext({
         viewport,
         extraHTTPHeaders: options.headers,

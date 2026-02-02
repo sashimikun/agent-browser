@@ -216,49 +216,78 @@ fn main() {
         }
     }
 
-    // Connect via CDP if --cdp flag is set
-    if let Some(ref port) = flags.cdp {
-        let cdp_port: u16 = match port.parse::<u32>() {
-            Ok(p) if p == 0 => {
-                let msg = "Invalid CDP port: port must be greater than 0".to_string();
-                if flags.json {
-                    println!(r#"{{"success":false,"error":"{}"}}"#, msg);
-                } else {
-                    eprintln!("{} {}", color::error_indicator(), msg);
-                }
-                exit(1);
-            }
-            Ok(p) if p > 65535 => {
-                let msg = format!("Invalid CDP port: {} is out of range (valid range: 1-65535)", p);
-                if flags.json {
-                    println!(r#"{{"success":false,"error":"{}"}}"#, msg);
-                } else {
-                    eprintln!("{} {}", color::error_indicator(), msg);
-                }
-                exit(1);
-            }
-            Ok(p) => p as u16,
-            Err(_) => {
-                let msg = format!("Invalid CDP port: '{}' is not a valid number. Port must be a number between 1 and 65535", port);
-                if flags.json {
-                    println!(r#"{{"success":false,"error":"{}"}}"#, msg);
-                } else {
-                    eprintln!("{} {}", color::error_indicator(), msg);
-                }
-                exit(1);
-            }
-        };
-
-        let launch_cmd = json!({
+    // Connect via CDP, launch headed, or configure proxy if flags are set
+    if flags.cdp.is_some() || flags.headed || flags.proxy.is_some() {
+        let mut launch_cmd = json!({
             "id": gen_id(),
             "action": "launch",
-            "cdpPort": cdp_port
+            "headless": !flags.headed
         });
+
+        if let Some(ref port) = flags.cdp {
+            let cdp_port: u16 = match port.parse::<u32>() {
+                Ok(p) if p == 0 => {
+                    let msg = "Invalid CDP port: port must be greater than 0".to_string();
+                    if flags.json {
+                        println!(r#"{{"success":false,"error":"{}"}}"#, msg);
+                    } else {
+                        eprintln!("{} {}", color::error_indicator(), msg);
+                    }
+                    exit(1);
+                }
+                Ok(p) if p > 65535 => {
+                    let msg = format!("Invalid CDP port: {} is out of range (valid range: 1-65535)", p);
+                    if flags.json {
+                        println!(r#"{{"success":false,"error":"{}"}}"#, msg);
+                    } else {
+                        eprintln!("{} {}", color::error_indicator(), msg);
+                    }
+                    exit(1);
+                }
+                Ok(p) => p as u16,
+                Err(_) => {
+                    let msg = format!("Invalid CDP port: '{}' is not a valid number. Port must be a number between 1 and 65535", port);
+                    if flags.json {
+                        println!(r#"{{"success":false,"error":"{}"}}"#, msg);
+                    } else {
+                        eprintln!("{} {}", color::error_indicator(), msg);
+                    }
+                    exit(1);
+                }
+            };
+            launch_cmd.as_object_mut()
+                .expect("json! macro guarantees object type")
+                .insert("cdpPort".to_string(), json!(cdp_port));
+        }
+
+        if let Some(ref proxy_str) = flags.proxy {
+            let proxy_obj = parse_proxy(proxy_str);
+            launch_cmd.as_object_mut()
+                .expect("json! macro guarantees object type")
+                .insert("proxy".to_string(), proxy_obj);
+        }
 
         let err = match send_command(launch_cmd, &flags.session) {
             Ok(resp) if resp.success => None,
-            Ok(resp) => Some(resp.error.unwrap_or_else(|| "CDP connection failed".to_string())),
-            Err(e) => Some(e.to_string()),
+            // If CDP was requested and failed, it's a hard error
+            Ok(resp) if flags.cdp.is_some() => Some(resp.error.unwrap_or_else(|| "CDP connection failed".to_string())),
+            // If just configuring browser (headed/proxy), we can continue but warn
+            Ok(resp) => {
+                if !flags.json {
+                    eprintln!("{} Could not configure browser: {}", color::warning_indicator(), resp.error.unwrap_or_default());
+                }
+                None
+            },
+            Err(e) => {
+                if flags.cdp.is_some() {
+                    Some(e.to_string())
+                } else {
+                    if !flags.json {
+                        eprintln!("{} Could not configure browser: {}", color::warning_indicator(), e);
+                    }
+                    None
+                }
+            }
         };
 
         if let Some(msg) = err {
@@ -268,28 +297,6 @@ fn main() {
                 eprintln!("{} {}", color::error_indicator(), msg);
             }
             exit(1);
-        }
-    }
-
-    // Launch headed browser or proxy if flags are set (without CDP)
-    if (flags.headed || flags.proxy.is_some()) && flags.cdp.is_none() {
-        let mut launch_cmd = json!({
-            "id": gen_id(),
-            "action": "launch",
-            "headless": !flags.headed
-        });
-
-        if let Some(ref proxy_str) = flags.proxy {
-            let proxy_obj = parse_proxy(proxy_str);
-            launch_cmd.as_object_mut()
-                .expect("json! macro guarantees object type")
-                .insert("proxy".to_string(), proxy_obj);
-        }
-
-        if let Err(e) = send_command(launch_cmd, &flags.session) {
-            if !flags.json {
-                eprintln!("{} Could not configure browser: {}", color::warning_indicator(), e);
-            }
         }
     }
 
